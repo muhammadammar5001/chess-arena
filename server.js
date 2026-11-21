@@ -1117,7 +1117,8 @@ function normalizeLeaderboardPayload(body) {
     draws,
     totalMatches: wins + losses + draws,
     winStreak,
-    bestStreak
+    bestStreak,
+    reset: body && (body.reset === true || (wins === 0 && losses === 0 && draws === 0 && rating === 1200))
   };
 }
 
@@ -1194,7 +1195,8 @@ async function upsertMongoLeaderboardProfile(profile) {
   // server stats; equal totals keep the server's authoritative Elo/streak.
   const incomingTotal = profileTotal(profile);
   const existingTotal = existing ? profileTotal(existing) : 0;
-  if (!existing || incomingTotal > existingTotal) {
+  const isReset = profile.reset === true || (profile.totalMatches === 0 && profile.rating === 1200);
+  if (!existing || incomingTotal > existingTotal || isReset) {
     update.elo = profile.rating;
     update.wins = profile.wins;
     update.losses = profile.losses;

@@ -215,16 +215,14 @@
       : 'en';
     lifecycle.audioEnabled = platform.isAudioEnabled !== false;
     lifecycle.paused = platform.isPaused === true;
-    // External networking (the optional online chess backend) is allowed
+    // External networking (the online chess backend on Render) is allowed
     // on web and Playgama hosts. Only YouTube Playables strictly forbids external calls.
     const platId = (lifecycle.platformId || '').toLowerCase();
     const isYouTube = platId === 'youtube';
     if (isYouTube) {
       lifecycle.externalCallsSupported = false;
-    } else if (typeof platform.isExternalCallsSupported === 'boolean') {
-      lifecycle.externalCallsSupported = platform.isExternalCallsSupported;
     } else {
-      // Default true for PlayGama, standalone, and mock
+      // Always allow external calls on web/PlayGama so central global leaderboard & multiplayer work
       lifecycle.externalCallsSupported = true;
     }
 

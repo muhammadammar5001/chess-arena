@@ -475,29 +475,39 @@ class App {
     const profile = this.cloudProfile;
     if (!profile || !profile.username) return null;
 
-    const row = (this.leaderboardTopPlayers || []).find((player) => this.isOwnLeaderboardPlayer(player));
-    if (row) return row;
+    const stats = profile.stats || {};
+    const wins = Math.max(0, Number(stats.wins) || 0);
+    const losses = Math.max(0, Number(stats.losses) || 0);
+    const draws = Math.max(0, Number(stats.draws) || 0);
+    const totalMatches = Math.max(0, Number(stats.totalMatches) || (wins + losses + draws));
+
+    // Fresh player with 0 matches has baseline 1200 rating
+    let rating = Number(profile.rating);
+    if (!Number.isFinite(rating) || (totalMatches === 0 && wins === 0 && losses === 0)) {
+      rating = 1200;
+    }
 
     let rank = Math.floor(Number(profile.rank) || 0);
     if (rank <= 0) {
-      // If player has played matches, calculate or assign active standing
-      const matchesPlayed = (profile.stats && profile.stats.totalMatches) ||
-        ((profile.stats ? (Number(profile.stats.wins) || 0) + (Number(profile.stats.losses) || 0) : 0));
-      if (matchesPlayed > 0 || (profile.rating && profile.rating !== 1200)) {
-        rank = Math.max(1, (this.leaderboardTotalPlayers || this.leaderboardTopPlayers.length) + 1);
+      const top = this.leaderboardTopPlayers || [];
+      const idx = top.findIndex((p) => this.isOwnLeaderboardPlayer(p));
+      if (idx >= 0) {
+        rank = idx + 1;
       } else {
-        return null;
+        rank = Math.max(1, (this.leaderboardTotalPlayers || top.length) + 1);
       }
     }
 
-    const stats = profile.stats || {};
     return {
       rank,
       playerId: profile.playerId || null,
       username: profile.username,
-      rating: Number(profile.rating) || 1200,
-      wins: Math.max(0, Number(stats.wins) || 0),
-      losses: Math.max(0, Number(stats.losses) || 0)
+      rating,
+      elo: rating,
+      wins,
+      losses,
+      draws,
+      totalMatches
     };
   }
 
@@ -6037,7 +6047,7 @@ class App {
     // This holds all real human players (ammar, Munir, Ammarz, Psdaniel, etc.)
     try {
       const controller = new AbortController();
-      const fetchTimer = setTimeout(() => controller.abort(), 20000);
+      const fetchTimer = setTimeout(() => controller.abort(), 30000);
       const listUrl = this.getServerApiUrl('api/leaderboard');
       const response = await fetch(listUrl, {
         headers: { Accept: 'application/json' },
@@ -6099,8 +6109,8 @@ class App {
                 username: (self && self.username) || (entry && (entry.name || entry.username)) || player.name || 'Player',
                 rating: score,
                 elo: score,
-                wins: Math.max(0, Number(entry && entry.wins) || 0),
-                losses: Math.max(0, Number(entry && entry.losses) || 0),
+                wins: self && self.stats ? Math.max(0, Number(self.stats.wins) || 0) : Math.max(0, Number(entry && entry.wins) || 0),
+                losses: self && self.stats ? Math.max(0, Number(self.stats.losses) || 0) : Math.max(0, Number(entry && entry.losses) || 0),
                 avatarSrc: (self && self.avatarSrc) || (entry && (entry.photo || entry.avatar)) || player.photo || null,
                 playerId: (self && self.playerId) ? self.playerId : rawPlayerId
               };
@@ -6134,6 +6144,26 @@ class App {
     if (!list) return;
 
     let listToRender = Array.isArray(players) ? [...players] : [];
+
+    // Filter out PlayGama Sandbox mock animal bots so they never pollute the real standings
+    const sandboxMockBots = new Set([
+      'unexpected gull', 'gray marsupial', 'administrative piranha', 'great partridge',
+      'future hamster', 'different smelt', 'sapphire swordtail', 'peculiar jaguar',
+      'yellow mole', 'azure grasshopper', 'amethyst toucan', 'muddy crawdad',
+      'varying rooster', 'scarlet horse', 'violet sole'
+    ]);
+    listToRender = listToRender.filter((p) => !sandboxMockBots.has(String(p.username || '').toLowerCase().trim()));
+
+    // Ensure self profile is included with accurate, uncorrupted stats
+    const self = this.getLeaderboardSelfEntry();
+    if (self) {
+      const existingIdx = listToRender.findIndex((p) => this.isOwnLeaderboardPlayer(p));
+      if (existingIdx >= 0) {
+        listToRender[existingIdx] = Object.assign({}, listToRender[existingIdx], self);
+      } else {
+        listToRender.push(self);
+      }
+    }
 
     // Sort strictly: Rating DESC, Wins DESC, Total Matches DESC
     listToRender.sort((a, b) => {
