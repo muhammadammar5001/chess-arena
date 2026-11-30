@@ -1179,7 +1179,14 @@ async function uniqueMongoUsername(base, playerId) {
 
 async function upsertMongoLeaderboardProfile(profile) {
   let username = profile.username;
-  const existing = await User.findOne({ playerId: profile.playerId });
+  let existing = await User.findOne({ playerId: profile.playerId });
+  if (!existing) {
+    const byName = await User.findOne({ username: profile.username });
+    if (byName && (byName.totalMatches === 0 || String(byName.playerId || '').startsWith('guest_') || String(profile.playerId || '').startsWith('guest_'))) {
+      byName.playerId = profile.playerId;
+      existing = byName;
+    }
+  }
   if (!existing || existing.username !== username) {
     username = await uniqueMongoUsername(username, profile.playerId);
   }
