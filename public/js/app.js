@@ -244,6 +244,32 @@ class App {
     };
   }
 
+  trackTelemetryEvent(eventName, data) {
+    try {
+      const bridge = typeof window !== 'undefined' ? window.bridge : null;
+      if (!bridge || bridge.isInitialized !== true) return false;
+      if (!bridge.analytics || typeof bridge.analytics.send !== 'function') return false;
+      const name = String(eventName || '').trim();
+      if (!name) return false;
+
+      if (data && typeof data === 'object') {
+        const clean = {};
+        for (const [k, v] of Object.entries(data)) {
+          if (v === null || v === undefined) continue;
+          if (typeof v === 'boolean') clean[k] = v;
+          else if (typeof v === 'number' && Number.isFinite(v)) clean[k] = v;
+          else if (typeof v === 'string') clean[k] = v.slice(0, 64);
+        }
+        bridge.analytics.send(name, clean);
+      } else {
+        bridge.analytics.send(name);
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   showOnboardingModal(draft) {
     const modal = document.getElementById('username-modal');
     const input = document.getElementById('username-input');
@@ -270,6 +296,7 @@ class App {
     btn.textContent = 'Start Playing';
     btn.disabled = false;
     modal.classList.remove('hidden');
+    this.trackTelemetryEvent('progression_started', { step_id: 'tutorial_onboarding', step_index: 0 });
     setTimeout(() => input.focus(), 120);
 
     input.onkeydown = (event) => {
@@ -297,6 +324,7 @@ class App {
         this.applyCloudProfile(profile);
         this.initEconomy();
         this.showToast(`Welcome, ${profile.username}!`);
+        this.trackTelemetryEvent('progression_completed', { step_id: 'tutorial_onboarding', step_index: 0 });
         this.syncLeaderboardProfile(profile, { reason: 'onboarding' });
       } catch (e) {
         console.warn('[Profile] onboarding failed', e);
@@ -1430,6 +1458,7 @@ class App {
     this.ai = new AIEngine(difficulty);
     this.lastMove = null;
     this.gameStartTime = Date.now();
+    this._telemetryGameEnded = false;
     this.timers = { white: null, black: null };
     this.statsRecordedForGame = null;
     this.lastMatchCoinsEarned = 0;
@@ -1458,6 +1487,11 @@ class App {
     this.renderBoard();
     this.updatePlayerBars();
     this.updatePuzzleHintButtonUI();
+    this.trackTelemetryEvent('progression_started', {
+      step_id: 'match_ai',
+      level_id: String(difficulty || 'medium'),
+      mode: this.matchType || 'tactical'
+    });
 
     // If player is black, AI moves first
     if (this.playerColor === 'black') {
@@ -2138,6 +2172,12 @@ class App {
             this.renderBoard();
             this.updatePlayerBars();
             this.startTimerTick();
+            this._telemetryGameEnded = false;
+            this.trackTelemetryEvent('progression_started', {
+              step_id: this.isBotMatch ? 'match_bot' : 'match_pvp',
+              level_id: this.privateRoom ? 'private' : 'ranked',
+              mode: this.matchType || 'tactical'
+            });
           } catch(err) {
             console.error("startGame inner error:", err);
           }
@@ -4353,6 +4393,27 @@ class App {
     this.recordGameResult(result);
     this.updateCoinsDisplay();
 
+    const isPlayerWin = result.winner ? (result.winner === this.playerColor) : false;
+    const isDraw = !result.winner;
+
+    if (!this._telemetryGameEnded) {
+      this._telemetryGameEnded = true;
+      const stepId = this.gameMode === 'ai' ? 'match_ai' : (this.isBotMatch ? 'match_bot' : 'match_pvp');
+      const levelId = (this.gameMode === 'ai' && this.ai)
+        ? String(this.ai.difficulty || 'medium')
+        : (this.privateRoom ? 'private' : 'ranked');
+      const durationSec = this.gameStartTime ? Math.max(0, Math.floor((Date.now() - this.gameStartTime) / 1000)) : 0;
+      const moveCount = (this.engine && this.engine.moveHistory) ? this.engine.moveHistory.length : 0;
+      this.trackTelemetryEvent(isPlayerWin ? 'progression_completed' : 'progression_failed', {
+        step_id: stepId,
+        level_id: levelId,
+        outcome: isPlayerWin ? 'win' : (isDraw ? 'draw' : 'loss'),
+        reason: String(result.reason || 'completed').slice(0, 32),
+        duration_sec: durationSec,
+        moves: moveCount
+      });
+    }
+
     const earnedCoins = Math.max(0, Number(this.lastMatchCoinsEarned) || 0);
     const coinsMeta = document.getElementById('victory-meta-coins');
     if (coinsMeta) {
@@ -4373,9 +4434,6 @@ class App {
         doublerText.textContent = 'No match reward to boost';
       }
     }
-
-    const isPlayerWin = result.winner ? (result.winner === this.playerColor) : false;
-    const isDraw = !result.winner;
 
     const titleEl = document.getElementById('victory-title-heading');
     const subheadingEl = document.getElementById('victory-subheading');
@@ -5566,6 +5624,26 @@ class App {
   }
 
   async goHome(showPostGameAd = false) {
+    if (this.engine && !this.engine.isGameOver && !this._telemetryGameEnded) {
+      this._telemetryGameEnded = true;
+      const isPuzzle = this.gameMode === 'puzzle';
+      const stepId = isPuzzle
+        ? 'puzzle'
+        : (this.gameMode === 'ai' ? 'match_ai' : (this.isBotMatch ? 'match_bot' : 'match_pvp'));
+      const levelId = isPuzzle && this.currentPuzzle
+        ? `puzzle_${this.currentPuzzle.level}`
+        : ((this.gameMode === 'ai' && this.ai) ? String(this.ai.difficulty || 'medium') : (this.privateRoom ? 'private' : 'ranked'));
+      const durationSec = this.gameStartTime ? Math.max(0, Math.floor((Date.now() - this.gameStartTime) / 1000)) : 0;
+      const moveCount = (this.engine && this.engine.moveHistory) ? this.engine.moveHistory.length : 0;
+      this.trackTelemetryEvent('progression_failed', {
+        step_id: stepId,
+        level_id: levelId,
+        outcome: 'abandoned',
+        reason: 'quit_to_home',
+        duration_sec: durationSec,
+        moves: moveCount
+      });
+    }
     if (showPostGameAd) await this.maybeShowPostGameInterstitial();
     else this.postGameBreak = false;
     // Keep background music running smoothly in home lobby
@@ -5848,6 +5926,7 @@ class App {
     btn.textContent = 'Save';
     btn.disabled = false;
     modal.classList.remove('hidden');
+    this.trackTelemetryEvent('progression_started', { step_id: 'tutorial_onboarding', step_index: 0 });
     setTimeout(() => input.focus(), 120);
 
     if (cancelBtn) {
@@ -7747,6 +7826,7 @@ class App {
     this.engine.loadFEN(puzzle.fen);
     this.lastMove = null;
     this.gameStartTime = Date.now();
+    this._telemetryGameEnded = false;
     this.timers = { white: null, black: null };
     this.statsRecordedForGame = null;
     this.lastMatchCoinsEarned = 0;
@@ -7782,6 +7862,11 @@ class App {
     if (bTimer) bTimer.textContent = `+${puzzle.xpReward} XP`;
     const tTimer = document.getElementById('top-timer');
     if (tTimer) tTimer.textContent = targetLevel > puzzles.length ? `M.Lv.${targetLevel}` : `Lv.${targetLevel}`;
+    this.trackTelemetryEvent('progression_started', {
+      step_id: 'puzzle',
+      level_id: `puzzle_${targetLevel}`,
+      step_index: targetLevel
+    });
   }
 
   handlePuzzleMove(fromRow, fromCol, toRow, toCol, promotion) {
@@ -7939,6 +8024,19 @@ class App {
 
     this.updatePuzzleHomeCard();
     const nextLevel = puzzle.level + 1;
+
+    if (!this._telemetryGameEnded) {
+      this._telemetryGameEnded = true;
+      const durationSec = this.gameStartTime ? Math.max(0, Math.floor((Date.now() - this.gameStartTime) / 1000)) : 0;
+      this.trackTelemetryEvent('progression_completed', {
+        step_id: 'puzzle',
+        level_id: `puzzle_${puzzle.level}`,
+        step_index: puzzle.level,
+        outcome: 'win',
+        duration_sec: durationSec,
+        hint_used: !!this.puzzleHintUsed
+      });
+    }
 
     setTimeout(() => {
       this.showPuzzleVictoryModal(puzzle, rewardText, nextLevel);
